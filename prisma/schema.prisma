@@ -1,0 +1,213 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  shadowDatabaseUrl = env("SHADOW_DATABASE_URL")
+}
+
+//////////////////////////////////////////////////////
+// SUBSCRIPTION (CORE)
+//////////////////////////////////////////////////////
+
+model subscription {
+  sub_id            String   @id @default(uuid())
+  tenant_id         String   // chr_id from production
+  cp_id             String?
+  mp_id             String?
+
+  plan_amount       Decimal  @db.Decimal(12, 2) // GST inclusive yearly
+  currency          String   @db.VarChar(3)
+
+  start_date        DateTime
+  end_date          DateTime
+
+  total_days        Int      // 365 / 366
+  daily_rate        Decimal  @db.Decimal(12, 6) // base (excluding GST)
+
+  advance_balance   Decimal  @db.Decimal(12, 2)
+
+  status            String   @default("ACTIVE")
+  created_at        DateTime @default(now())
+
+  invoices          invoice[]
+  payments          payment[]
+  incentives        incentive[]
+
+  @@index([tenant_id])
+}
+
+model user {
+  user_id       String   @id @default(uuid())
+  name          String
+  email         String   @unique
+  password_hash String
+  role          String   @default("billing")
+  created_at    DateTime @default(now())
+}
+
+//////////////////////////////////////////////////////
+// PAYMENTS (UPFRONT)
+//////////////////////////////////////////////////////
+
+model payment {
+  payment_id        String   @id @default(uuid())
+  sub_id            String
+  tenant_id         String
+
+  amount            Decimal  @db.Decimal(12, 2)
+  currency          String   @db.VarChar(3)
+
+  payment_method    String?  @db.VarChar(50)
+  transaction_id    String?  @db.VarChar(150)
+
+  status            String   // SUCCESS / FAILED
+  paid_at           DateTime @default(now())
+
+  subscription      subscription @relation(fields: [sub_id], references: [sub_id], onDelete: Cascade)
+
+  @@index([tenant_id])
+  @@index([sub_id])
+}
+
+//////////////////////////////////////////////////////
+// INVOICES (MONTHLY)
+//////////////////////////////////////////////////////
+
+model invoice {
+  invoice_id        String   @id @default(uuid())
+  sub_id            String
+  tenant_id         String
+
+  period_start      DateTime
+  period_end        DateTime
+  days_in_period    Int
+
+  revenue_amount    Decimal  @db.Decimal(12, 2) // excluding GST
+  gst_amount        Decimal  @db.Decimal(12, 2)
+  total_amount      Decimal  @db.Decimal(12, 2)
+
+  status            String   @default("GENERATED")
+  generated_at      DateTime @default(now())
+
+  subscription      subscription @relation(fields: [sub_id], references: [sub_id], onDelete: Cascade)
+  incentives        incentive[]
+  files             invoice_file[]
+
+  @@unique([tenant_id, sub_id, period_start]) // prevents duplicate invoices per subscription
+  @@index([sub_id])
+  @@index([tenant_id])
+}
+
+//////////////////////////////////////////////////////
+// INCENTIVES (MP + CP COMMISSION)
+//////////////////////////////////////////////////////
+
+model incentive {
+  incentive_id      String   @id @default(uuid())
+  sub_id            String
+  tenant_id         String
+
+  invoice_id        String
+
+  mp_id             String?
+  cp_id             String?
+
+  mp_amount         Decimal  @db.Decimal(12, 2)
+  cp_amount         Decimal  @db.Decimal(12, 2)
+
+  payout_date       DateTime
+  status            String   @default("PENDING") // PENDING / PAID
+
+  created_at        DateTime @default(now())
+
+  subscription      subscription @relation(fields: [sub_id], references: [sub_id], onDelete: Cascade)
+  invoice           invoice @relation(fields: [invoice_id], references: [invoice_id], onDelete: Cascade)
+  payouts           payout[]
+
+  @@index([tenant_id])
+  @@index([sub_id])
+  @@index([invoice_id])
+}
+
+//////////////////////////////////////////////////////
+// GENERAL LEDGER
+//////////////////////////////////////////////////////
+
+model journal_entry {
+  je_id             String   @id @default(uuid())
+  tenant_id         String
+
+  description       String
+  reference_type    String   // PAYMENT / INVOICE / INCENTIVE
+  reference_id      String
+
+  created_at        DateTime @default(now())
+
+  lines             journal_line[]
+
+  @@index([tenant_id])
+}
+
+model journal_line {
+  jl_id             String   @id @default(uuid())
+  je_id             String
+
+  account           String   // BANK, REVENUE, GST_PAYABLE etc.
+  debit             Decimal  @default(0) @db.Decimal(12, 2)
+  credit            Decimal  @default(0) @db.Decimal(12, 2)
+
+  journal           journal_entry @relation(fields: [je_id], references: [je_id], onDelete: Cascade)
+
+  @@index([je_id])
+}
+model tax_config {
+  tax_id        String   @id @default(uuid())
+  tax_name      String   // GST
+  tax_percent   Decimal
+  is_active     Boolean  @default(true)
+  created_at    DateTime @default(now())
+}
+model account_master {
+  account_id     String   @id @default(uuid())
+  account_code   String   // BANK, REVENUE
+  account_type   String   // ASSET / LIABILITY / INCOME / EXPENSE
+  is_active      Boolean  @default(true)
+}
+model billing_run_log {
+  run_id         String   @id @default(uuid())
+  run_date       DateTime
+  status         String   // SUCCESS / FAILED
+  created_at     DateTime @default(now())
+}
+model payout {
+  payout_id      String   @id @default(uuid())
+  incentive_id   String
+  amount         Decimal
+  paid_at        DateTime
+  status         String   // SUCCESS
+
+  incentive      incentive @relation(fields: [incentive_id], references: [incentive_id], onDelete: Cascade)
+
+  @@index([incentive_id])
+}
+model invoice_file {
+  file_id        String   @id @default(uuid())
+  invoice_id     String
+  file_url       String
+  created_at     DateTime @default(now())
+
+  invoice        invoice @relation(fields: [invoice_id], references: [invoice_id], onDelete: Cascade)
+
+  @@index([invoice_id])
+}
+
+model platform_config {
+  config_id         String   @id @default(uuid())
+  gst_percent       Decimal  @db.Decimal(5, 2)
+  payout_delay_days Int
+  is_active         Boolean  @default(true)
+  created_at        DateTime @default(now())
+}
